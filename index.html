@@ -114,9 +114,11 @@
 
         // Zeit-Formatierungen
         const formatTime = (seconds) => {
-            const m = Math.floor(seconds / 60);
+            const h = Math.floor(seconds / 3600);
+            const m = Math.floor((seconds % 3600) / 60);
             const s = Math.floor(seconds % 60);
-            return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+            const mmss = `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+            return h > 0 ? `${h}:${mmss}` : mmss;
         };
 
         const formatDuration = (seconds) => {
@@ -137,6 +139,32 @@
             return date.getDate() === today.getDate() &&
                 date.getMonth() === today.getMonth() &&
                 date.getFullYear() === today.getFullYear();
+        };
+
+        // Laufende Timer: gespeichert werden Startzeitpunkt und bereits gesammelte Zeit (in ms)
+        const EMPTY_FEED = { left: 0, right: 0, side: null, since: null, note: '' };
+        const EMPTY_SLEEP = { total: 0, since: null, note: '' };
+
+        const loadActive = () => {
+            try {
+                const saved = JSON.parse(localStorage.getItem('tillyTrackerActive'));
+                return { feed: { ...EMPTY_FEED, ...saved?.feed }, sleep: { ...EMPTY_SLEEP, ...saved?.sleep } };
+            } catch {
+                return { feed: EMPTY_FEED, sleep: EMPTY_SLEEP };
+            }
+        };
+
+        const feedSeconds = (feed, side, now) =>
+            Math.floor((feed[side] + (feed.side === side ? Math.max(0, now - feed.since) : 0)) / 1000);
+
+        const sleepSeconds = (sleep, now) =>
+            Math.floor((sleep.total + (sleep.since ? Math.max(0, now - sleep.since) : 0)) / 1000);
+
+        // Beendet die laufende Seite und startet ggf. die neue
+        const switchSide = (feed, side, now) => {
+            const next = { ...feed, side, since: side ? now : null };
+            if (feed.side) next[feed.side] += Math.max(0, now - feed.since);
+            return next;
         };
 
         function TillyTrackerApp() {
@@ -163,16 +191,37 @@
                 }
             });
 
-            // Stillen State
-            const [activeSide, setActiveSide] = useState(null);
-            const [leftTimer, setLeftTimer] = useState(0);
-            const [rightTimer, setRightTimer] = useState(0);
-            const [trackerNote, setTrackerNote] = useState('');
+            // Laufende Still- und Schlafzeit (überlebt Neuladen und Sperrbildschirm)
+            const [active, setActive] = useState(loadActive);
+            const [now, setNow] = useState(Date.now());
 
-            // Schlaf State
-            const [isSleeping, setIsSleeping] = useState(false);
-            const [sleepTimer, setSleepTimer] = useState(0);
-            const [sleepNote, setSleepNote] = useState('');
+            const activeSide = active.feed.side;
+            const leftTimer = feedSeconds(active.feed, 'left', now);
+            const rightTimer = feedSeconds(active.feed, 'right', now);
+            const trackerNote = active.feed.note;
+            const isSleeping = active.sleep.since !== null;
+            const sleepTimer = sleepSeconds(active.sleep, now);
+            const sleepNote = active.sleep.note;
+
+            const setActiveSide = (side) => {
+                const t = Date.now();
+                setNow(t);
+                setActive(a => ({ ...a, feed: switchSide(a.feed, side, t) }));
+            };
+            const toggleSleep = () => {
+                const t = Date.now();
+                setNow(t);
+                setActive(a => ({
+                    ...a,
+                    sleep: a.sleep.since
+                        ? { ...a.sleep, total: a.sleep.total + Math.max(0, t - a.sleep.since), since: null }
+                        : { ...a.sleep, since: t }
+                }));
+            };
+            const setTrackerNote = (note) => setActive(a => ({ ...a, feed: { ...a.feed, note } }));
+            const setSleepNote = (note) => setActive(a => ({ ...a, sleep: { ...a.sleep, note } }));
+            const resetFeed = () => setActive(a => ({ ...a, feed: EMPTY_FEED }));
+            const resetSleep = () => setActive(a => ({ ...a, sleep: EMPTY_SLEEP }));
 
             const [historyView, setHistoryView] = useState('daily');
 
@@ -185,63 +234,57 @@
                 localStorage.setItem('tillyTrackerSettings', JSON.stringify(settings));
             }, [settings]);
 
-            // Still-Timer
             useEffect(() => {
-                let interval;
-                if (activeSide) {
-                    interval = setInterval(() => {
-                        if (activeSide === 'left') setLeftTimer((prev) => prev + 1);
-                        if (activeSide === 'right') setRightTimer((prev) => prev + 1);
-                    }, 1000);
-                }
-                return () => clearInterval(interval);
-            }, [activeSide]);
+                localStorage.setItem('tillyTrackerActive', JSON.stringify(active));
+            }, [active]);
 
-            // Schlaf-Timer
+            // Anzeige aktualisieren: häufig bei laufendem Timer, sonst für die Erinnerung
+            const running = activeSide !== null || isSleeping;
             useEffect(() => {
-                let interval;
-                if (isSleeping) {
-                    interval = setInterval(() => {
-                        setSleepTimer((prev) => prev + 1);
-                    }, 1000);
-                }
-                return () => clearInterval(interval);
-            }, [isSleeping]);
+                const tick = () => setNow(Date.now());
+                tick();
+                const interval = setInterval(tick, running ? 500 : 15000);
+                document.addEventListener('visibilitychange', tick);
+                return () => {
+                    clearInterval(interval);
+                    document.removeEventListener('visibilitychange', tick);
+                };
+            }, [running]);
 
             const saveFeed = () => {
-                if (leftTimer === 0 && rightTimer === 0) return;
+                const t = Date.now();
+                const left = feedSeconds(active.feed, 'left', t);
+                const right = feedSeconds(active.feed, 'right', t);
+                if (left === 0 && right === 0) return;
                 const newLog = {
                     id: Date.now().toString(),
                     type: 'feed',
                     timestamp: new Date().toISOString(),
-                    leftDuration: leftTimer,
-                    rightDuration: rightTimer,
-                    totalDuration: leftTimer + rightTimer,
+                    leftDuration: left,
+                    rightDuration: right,
+                    totalDuration: left + right,
                     note: trackerNote
                 };
                 setLogs([newLog, ...logs]);
-                setActiveSide(null);
-                setLeftTimer(0);
-                setRightTimer(0);
-                setTrackerNote('');
+                resetFeed();
             };
 
             const saveSleep = () => {
-                if (sleepTimer === 0) return;
+                const duration = sleepSeconds(active.sleep, Date.now());
+                if (duration === 0) return;
                 const newLog = {
                     id: Date.now().toString(),
                     type: 'sleep',
                     timestamp: new Date().toISOString(),
-                    duration: sleepTimer,
+                    duration,
                     note: sleepNote
                 };
                 setLogs([newLog, ...logs]);
-                setIsSleeping(false);
-                setSleepTimer(0);
-                setSleepNote('');
+                resetSleep();
             };
 
             const deleteLog = (id) => {
+                if (!window.confirm('Diesen Eintrag wirklich löschen?')) return;
                 setLogs(logs.filter(log => log.id !== id));
             };
 
@@ -251,15 +294,12 @@
 
             const nextFeedTime = useMemo(() => {
                 if (!lastFeed) return null;
-                const lastFeedDate = new Date(lastFeed.timestamp);
-                lastFeedDate.setHours(lastFeedDate.getHours() + settings.reminderIntervalHours);
-                return lastFeedDate;
+                return new Date(new Date(lastFeed.timestamp).getTime() + settings.reminderIntervalHours * 3600000);
             }, [lastFeed, settings.reminderIntervalHours]);
 
             const getRemiderStatus = () => {
                 if (!nextFeedTime) return { text: "Noch keine Mahlzeit erfasst", color: "text-slate-500", bg: "bg-slate-100" };
                 
-                const now = new Date();
                 const diffMs = nextFeedTime - now;
                 const diffMins = Math.floor(diffMs / 1000 / 60);
 
@@ -381,6 +421,12 @@
                                 <Icon name="check_circle" className="text-2xl" />
                                 Stillzeit Speichern
                             </button>
+                            {(leftTimer > 0 || rightTimer > 0) && (
+                                <button onClick={() => window.confirm('Laufende Stillzeit verwerfen, ohne zu speichern?') && resetFeed()}
+                                    className="w-full py-2 text-sm font-medium text-slate-400 active:text-red-500">
+                                    Verwerfen
+                                </button>
+                            )}
                         </div>
                     </div>
                 </div>
@@ -418,7 +464,7 @@
 
                     <div className="bg-white rounded-3xl shadow-sm p-6 space-y-6 border border-slate-100">
                         <button 
-                            onClick={() => setIsSleeping(!isSleeping)}
+                            onClick={toggleSleep}
                             className={`w-full py-4 rounded-2xl font-semibold text-lg flex items-center justify-center gap-3 transition-all shadow-md active:scale-95 border-2
                                 ${isSleeping 
                                 ? 'bg-amber-100 text-amber-800 border-amber-300' 
@@ -451,19 +497,19 @@
                             <Icon name="check_circle" className="text-2xl" />
                             Schlaf Speichern
                         </button>
+                            {(sleepTimer > 0) && (
+                                <button onClick={() => window.confirm('Laufende Schlafzeit verwerfen, ohne zu speichern?') && resetSleep()}
+                                    className="w-full py-2 text-sm font-medium text-slate-400 active:text-red-500">
+                                    Verwerfen
+                                </button>
+                            )}
                     </div>
                 </div>
             );
 
             const renderHistory = () => {
                 const todayLogs = logs.filter(l => isToday(l.timestamp));
-                const last7DaysLogs = logs.filter(l => {
-                    const d = new Date(l.timestamp);
-                    const now = new Date();
-                    const diffTime = Math.abs(now - d);
-                    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)); 
-                    return diffDays <= 7;
-                });
+                const lastDays = (days) => logs.filter(l => Date.now() - new Date(l.timestamp) <= days * 86400000);
 
                 const getStats = (logArray) => {
                     const totalFeed = logArray.filter(l => l.type === 'feed').reduce((acc, curr) => acc + curr.totalDuration, 0);
@@ -528,21 +574,21 @@
                         )}
 
                         {(historyView === 'weekly' || historyView === 'monthly') && (() => {
-                            const statsLogs = historyView === 'weekly' ? last7DaysLogs : logs;
+                            const statsLogs = lastDays(historyView === 'weekly' ? 7 : 30);
                             const stats = getStats(statsLogs);
                             return (
                                 <div className="space-y-4">
                                     <div className="bg-pink-50 p-6 rounded-3xl border border-pink-100 flex items-center justify-between">
                                         <div>
                                             <h3 className="text-pink-800 font-semibold mb-1">Stillzeit Gesamt</h3>
-                                            <p className="text-sm text-pink-600">{historyView === 'weekly' ? 'Letzte 7 Tage' : 'Gesamte Zeit'}</p>
+                                            <p className="text-sm text-pink-600">{historyView === 'weekly' ? 'Letzte 7 Tage' : 'Letzte 30 Tage'}</p>
                                         </div>
                                         <div className="text-3xl font-bold text-pink-700">{formatDuration(stats.totalFeed)}</div>
                                     </div>
                                     <div className="bg-indigo-50 p-6 rounded-3xl border border-indigo-100 flex items-center justify-between">
                                         <div>
                                             <h3 className="text-indigo-800 font-semibold mb-1">Schlaf Gesamt</h3>
-                                            <p className="text-sm text-indigo-600">{historyView === 'weekly' ? 'Letzte 7 Tage' : 'Gesamte Zeit'}</p>
+                                            <p className="text-sm text-indigo-600">{historyView === 'weekly' ? 'Letzte 7 Tage' : 'Letzte 30 Tage'}</p>
                                         </div>
                                         <div className="text-3xl font-bold text-indigo-700">{formatDuration(stats.totalSleep)}</div>
                                     </div>
