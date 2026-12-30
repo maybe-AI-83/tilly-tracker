@@ -1,0 +1,674 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>TillyTracker</title>
+
+    <!-- PWA iOS Meta Tags -->
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="TillyTracker">
+    
+    <!-- Dynamisches Icon (Platzhalter) für den Homescreen -->
+    <link rel="apple-touch-icon" href="https://ui-avatars.com/api/?name=TT&background=f472b6&color=fff&size=512">
+
+    <!-- Dynamisches Manifest für Android PWA -->
+    <link rel="manifest" id="manifest-link">
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        pink: { 50: '#fdf2f8', 100: '#fce7f3', 200: '#fbcfe8', 300: '#f9a8d4', 400: '#f472b6', 500: '#ec4899', 600: '#db2777', 700: '#be185d', 800: '#9d174d', 900: '#831843' },
+                        indigo: { 50: '#eef2ff', 100: '#e0e7ff', 200: '#c7d2fe', 300: '#a5b4fc', 400: '#818cf8', 500: '#6366f1', 600: '#4f46e5', 700: '#4338ca', 800: '#3730a3', 900: '#312e81' }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Google Material Icons (Runde Variante für modernen Look) -->
+    <link href="https://fonts.googleapis.com/icon?family=Material+Icons+Round" rel="stylesheet">
+
+    <!-- React & ReactDOM (UMD Builds für direkten Browser-Einsatz) -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    
+    <!-- Babel (Übersetzt React JSX direkt im Browser) -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        body {
+            /* Deaktiviert die blauen Auswahlboxen beim Antippen auf dem Handy */
+            -webkit-tap-highlight-color: transparent; 
+            user-select: none;
+            font-family: 'Inter', system-ui, sans-serif;
+            background-color: #f8fafc;
+            /* Anpassung für neuere iPhones (Notch/Dynamic Island) */
+            padding-top: env(safe-area-inset-top);
+        }
+        
+        .pb-safe { 
+            padding-bottom: calc(env(safe-area-inset-bottom, 20px) + 10px); 
+        }
+
+        /* Eigene kleine Animationen für weiche Übergänge */
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes zoomIn {
+            from { opacity: 0; transform: scale(0.95); }
+            to { opacity: 1; transform: scale(1); }
+        }
+        .animate-fade-in {
+            animation: fadeIn 0.3s ease-out forwards;
+        }
+        .animate-zoom-in {
+            animation: zoomIn 0.3s ease-out forwards;
+        }
+
+        /* Versteckt Scrollbalken für cleaneres Design */
+        ::-webkit-scrollbar {
+            width: 0px;
+            background: transparent;
+        }
+    </style>
+</head>
+<body class="text-slate-800">
+
+    <div id="root"></div>
+
+    <script>
+        // Erzeugt ein dynamisches App-Manifest für die Installierbarkeit
+        const manifest = {
+            name: "TillyTracker",
+            short_name: "TillyTracker",
+            start_url: ".",
+            display: "standalone",
+            background_color: "#f8fafc",
+            theme_color: "#ffffff",
+            icons: [{
+                src: "https://ui-avatars.com/api/?name=TT&background=f472b6&color=fff&size=512",
+                sizes: "512x512",
+                type: "image/png"
+            }]
+        };
+        const blob = new Blob([JSON.stringify(manifest)], {type: 'application/json'});
+        document.getElementById('manifest-link').href = URL.createObjectURL(blob);
+    </script>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo } = React;
+
+        // Hilfskomponente für Material Icons
+        const Icon = ({ name, className }) => (
+            <span className={`material-icons-round ${className || ''}`} style={{ fontSize: 'inherit' }}>
+                {name}
+            </span>
+        );
+
+        // Zeit-Formatierungen
+        const formatTime = (seconds) => {
+            const m = Math.floor(seconds / 60);
+            const s = Math.floor(seconds % 60);
+            return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+        };
+
+        const formatDuration = (seconds) => {
+            const h = Math.floor(seconds / 3600);
+            const m = Math.floor((seconds % 3600) / 60);
+            if (h > 0) return `${h}h ${m}m`;
+            return `${m}m`;
+        };
+
+        const getRelativeTime = (dateString) => {
+            const date = new Date(dateString);
+            return date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+        };
+
+        const isToday = (dateString) => {
+            const date = new Date(dateString);
+            const today = new Date();
+            return date.getDate() === today.getDate() &&
+                date.getMonth() === today.getMonth() &&
+                date.getFullYear() === today.getFullYear();
+        };
+
+        function TillyTrackerApp() {
+            // Navigation
+            const [activeTab, setActiveTab] = useState('tracker'); 
+            
+            // Datenstruktur & localStorage
+            const [logs, setLogs] = useState(() => {
+                try {
+                    const savedLogs = localStorage.getItem('tillyTrackerLogs');
+                    return savedLogs ? JSON.parse(savedLogs) : [];
+                } catch {
+                    return [];
+                }
+            });
+
+            const [showSettings, setShowSettings] = useState(false);
+            const [settings, setSettings] = useState(() => {
+                try {
+                    const savedSettings = localStorage.getItem('tillyTrackerSettings');
+                    return savedSettings ? JSON.parse(savedSettings) : { reminderIntervalHours: 3, motherName: '', childName: '' };
+                } catch {
+                    return { reminderIntervalHours: 3, motherName: '', childName: '' };
+                }
+            });
+
+            // Stillen State
+            const [activeSide, setActiveSide] = useState(null);
+            const [leftTimer, setLeftTimer] = useState(0);
+            const [rightTimer, setRightTimer] = useState(0);
+            const [trackerNote, setTrackerNote] = useState('');
+
+            // Schlaf State
+            const [isSleeping, setIsSleeping] = useState(false);
+            const [sleepTimer, setSleepTimer] = useState(0);
+            const [sleepNote, setSleepNote] = useState('');
+
+            const [historyView, setHistoryView] = useState('daily');
+
+            // Speichern bei Änderungen
+            useEffect(() => {
+                localStorage.setItem('tillyTrackerLogs', JSON.stringify(logs));
+            }, [logs]);
+
+            useEffect(() => {
+                localStorage.setItem('tillyTrackerSettings', JSON.stringify(settings));
+            }, [settings]);
+
+            // Still-Timer
+            useEffect(() => {
+                let interval;
+                if (activeSide) {
+                    interval = setInterval(() => {
+                        if (activeSide === 'left') setLeftTimer((prev) => prev + 1);
+                        if (activeSide === 'right') setRightTimer((prev) => prev + 1);
+                    }, 1000);
+                }
+                return () => clearInterval(interval);
+            }, [activeSide]);
+
+            // Schlaf-Timer
+            useEffect(() => {
+                let interval;
+                if (isSleeping) {
+                    interval = setInterval(() => {
+                        setSleepTimer((prev) => prev + 1);
+                    }, 1000);
+                }
+                return () => clearInterval(interval);
+            }, [isSleeping]);
+
+            const saveFeed = () => {
+                if (leftTimer === 0 && rightTimer === 0) return;
+                const newLog = {
+                    id: Date.now().toString(),
+                    type: 'feed',
+                    timestamp: new Date().toISOString(),
+                    leftDuration: leftTimer,
+                    rightDuration: rightTimer,
+                    totalDuration: leftTimer + rightTimer,
+                    note: trackerNote
+                };
+                setLogs([newLog, ...logs]);
+                setActiveSide(null);
+                setLeftTimer(0);
+                setRightTimer(0);
+                setTrackerNote('');
+            };
+
+            const saveSleep = () => {
+                if (sleepTimer === 0) return;
+                const newLog = {
+                    id: Date.now().toString(),
+                    type: 'sleep',
+                    timestamp: new Date().toISOString(),
+                    duration: sleepTimer,
+                    note: sleepNote
+                };
+                setLogs([newLog, ...logs]);
+                setIsSleeping(false);
+                setSleepTimer(0);
+                setSleepNote('');
+            };
+
+            const deleteLog = (id) => {
+                setLogs(logs.filter(log => log.id !== id));
+            };
+
+            const lastFeed = useMemo(() => {
+                return logs.find(log => log.type === 'feed');
+            }, [logs]);
+
+            const nextFeedTime = useMemo(() => {
+                if (!lastFeed) return null;
+                const lastFeedDate = new Date(lastFeed.timestamp);
+                lastFeedDate.setHours(lastFeedDate.getHours() + settings.reminderIntervalHours);
+                return lastFeedDate;
+            }, [lastFeed, settings.reminderIntervalHours]);
+
+            const getRemiderStatus = () => {
+                if (!nextFeedTime) return { text: "Noch keine Mahlzeit erfasst", color: "text-slate-500", bg: "bg-slate-100" };
+                
+                const now = new Date();
+                const diffMs = nextFeedTime - now;
+                const diffMins = Math.floor(diffMs / 1000 / 60);
+
+                if (diffMins < 0) {
+                    return { text: `Mahlzeit ist fällig (${Math.abs(diffMins)} Min)`, color: "text-red-600", bg: "bg-red-100" };
+                } else if (diffMins <= 30) {
+                    return { text: `Nächste Mahlzeit in ${diffMins} Min`, color: "text-amber-600", bg: "bg-amber-100" };
+                } else {
+                    const h = Math.floor(diffMins / 60);
+                    const m = diffMins % 60;
+                    return { text: `Nächste Mahlzeit in ca. ${h}h ${m}m`, color: "text-teal-600", bg: "bg-teal-50" };
+                }
+            };
+
+            const renderTracker = () => (
+                <div className="space-y-6 animate-fade-in">
+                    
+                    {/* Erinnerung */}
+                    <div className={`p-4 rounded-2xl flex items-center justify-center gap-2 shadow-sm ${getRemiderStatus().bg}`}>
+                        <Icon name="schedule" className={`text-xl ${getRemiderStatus().color}`} />
+                        <span className={`font-medium ${getRemiderStatus().color}`}>
+                            {getRemiderStatus().text}
+                        </span>
+                    </div>
+
+                    {/* Aktiv-Status */}
+                    {activeSide && (
+                        <div className="bg-gradient-to-br from-pink-100 to-rose-50 rounded-3xl shadow-sm border border-pink-100 p-6 flex flex-col items-center justify-center animate-zoom-in">
+                            <div className="relative flex items-center justify-center">
+                                <div className="absolute inset-0 bg-pink-400 rounded-full animate-ping opacity-20" style={{ animationDuration: '2s' }}></div>
+                                <div className="bg-pink-500 p-5 rounded-full shadow-lg relative z-10 text-white flex items-center justify-center">
+                                    <Icon name="child_care" className="text-4xl" />
+                                </div>
+                            </div>
+                            <p className="mt-4 font-medium text-pink-800">
+                                {activeSide === 'left' ? 'Linke Brust' : 'Rechte Brust'} aktiv
+                            </p>
+                            <p className="text-sm text-pink-600 mt-1 opacity-80">Zeit wird erfasst...</p>
+                        </div>
+                    )}
+
+                    {/* Haupt-Bedienelemente */}
+                    <div className="bg-white rounded-3xl shadow-sm border border-slate-100 p-6 space-y-8">
+                        <h2 className="text-xl font-semibold text-slate-800 text-center">
+                            {settings.childName ? `${settings.childName}s Mahlzeit` : 'Stillzeit aufzeichnen'}
+                        </h2>
+                        
+                        <div className="grid grid-cols-2 gap-4">
+                            {/* Links */}
+                            <button 
+                                onClick={() => setActiveSide(activeSide === 'left' ? null : 'left')}
+                                className={`flex flex-col items-center justify-center p-6 rounded-3xl transition-all duration-200 border-2 
+                                ${activeSide === 'left' 
+                                    ? 'bg-pink-100 border-pink-400 shadow-md scale-105' 
+                                    : 'bg-slate-50 border-transparent hover:bg-pink-50'}`}
+                            >
+                                <span className="text-sm font-medium text-slate-500 mb-2">Linke Brust</span>
+                                <span className={`text-3xl font-bold font-mono ${activeSide === 'left' ? 'text-pink-600' : 'text-slate-700'}`}>
+                                    {formatTime(leftTimer)}
+                                </span>
+                                <div className={`mt-4 w-12 h-12 rounded-full flex items-center justify-center transition-colors
+                                    ${activeSide === 'left' ? 'bg-pink-500 text-white' : 'bg-slate-200 text-slate-500'}`}>
+                                    <Icon name={activeSide === 'left' ? 'pause' : 'play_arrow'} className="text-2xl" />
+                                </div>
+                            </button>
+
+                            {/* Rechts */}
+                            <button 
+                                onClick={() => setActiveSide(activeSide === 'right' ? null : 'right')}
+                                className={`flex flex-col items-center justify-center p-6 rounded-3xl transition-all duration-200 border-2 
+                                ${activeSide === 'right' 
+                                    ? 'bg-pink-100 border-pink-400 shadow-md scale-105' 
+                                    : 'bg-slate-50 border-transparent hover:bg-pink-50'}`}
+                            >
+                                <span className="text-sm font-medium text-slate-500 mb-2">Rechte Brust</span>
+                                <span className={`text-3xl font-bold font-mono ${activeSide === 'right' ? 'text-pink-600' : 'text-slate-700'}`}>
+                                    {formatTime(rightTimer)}
+                                </span>
+                                <div className={`mt-4 w-12 h-12 rounded-full flex items-center justify-center transition-colors
+                                    ${activeSide === 'right' ? 'bg-pink-500 text-white' : 'bg-slate-200 text-slate-500'}`}>
+                                    <Icon name={activeSide === 'right' ? 'pause' : 'play_arrow'} className="text-2xl" />
+                                </div>
+                            </button>
+                        </div>
+
+                        {activeSide && (
+                            <div className="flex justify-center">
+                                <button 
+                                    onClick={() => setActiveSide(null)}
+                                    className="flex items-center gap-2 px-6 py-3 bg-amber-100 text-amber-700 rounded-full font-medium active:scale-95 transition-all"
+                                >
+                                    <Icon name="pause" className="text-xl" /> Pausieren
+                                </button>
+                            </div>
+                        )}
+
+                        <hr className="border-slate-100" />
+
+                        {/* Speichern */}
+                        <div className="space-y-4">
+                            <div className="relative">
+                                <Icon name="receipt_long" className="absolute left-3 top-3 text-xl text-slate-400" />
+                                <textarea
+                                    placeholder="Beobachtungen (z.B. gut getrunken)..."
+                                    value={trackerNote}
+                                    onChange={(e) => setTrackerNote(e.target.value)}
+                                    className="w-full pl-10 pr-4 py-3 bg-slate-50 border-none rounded-xl focus:ring-2 focus:ring-pink-200 resize-none h-24 outline-none"
+                                />
+                            </div>
+                            
+                            <button 
+                                onClick={saveFeed}
+                                disabled={leftTimer === 0 && rightTimer === 0}
+                                className={`w-full py-4 rounded-xl font-semibold flex items-center justify-center gap-2 transition-all active:scale-95
+                                ${(leftTimer > 0 || rightTimer > 0) 
+                                    ? 'bg-slate-800 text-white shadow-lg' 
+                                    : 'bg-slate-100 text-slate-400 opacity-50'}`}
+                            >
+                                <Icon name="check_circle" className="text-2xl" />
+                                Stillzeit Speichern
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            );
+
+            const renderSleep = () => (
+                <div className="space-y-6 animate-fade-in">
+                    <div className={`rounded-3xl shadow-sm border p-8 flex flex-col items-center justify-center transition-all duration-500 ${
+                        isSleeping 
+                        ? 'bg-gradient-to-b from-indigo-900 to-slate-800 border-indigo-700' 
+                        : 'bg-gradient-to-b from-indigo-50 to-slate-50 border-indigo-100'
+                    }`}>
+                        <div className="relative flex items-center justify-center mb-6">
+                            {isSleeping && <div className="absolute inset-0 bg-indigo-400 rounded-full animate-ping opacity-20" style={{ animationDuration: '3s' }}></div>}
+                            <div className={`p-5 rounded-full shadow-lg relative z-10 flex items-center justify-center transition-colors duration-500 ${
+                                isSleeping ? 'bg-indigo-500 text-indigo-50' : 'bg-white text-indigo-300'
+                            }`}>
+                                <Icon name="bedtime" className="text-5xl" />
+                            </div>
+                        </div>
+                        
+                        <div className="text-center">
+                            <span className={`text-5xl font-light font-mono tracking-tight transition-colors duration-500 ${
+                                isSleeping ? 'text-white' : 'text-slate-700'
+                            }`}>
+                                {formatTime(sleepTimer)}
+                            </span>
+                            <p className={`mt-3 font-medium transition-colors duration-500 ${
+                                isSleeping ? 'text-indigo-200' : 'text-slate-400'
+                            }`}>
+                                {isSleeping ? (settings.childName ? `${settings.childName} schläft...` : 'Baby schläft...') : 'Bereit zum Schlafen'}
+                            </p>
+                        </div>
+                    </div>
+
+                    <div className="bg-white rounded-3xl shadow-sm p-6 space-y-6 border border-slate-100">
+                        <button 
+                            onClick={() => setIsSleeping(!isSleeping)}
+                            className={`w-full py-4 rounded-2xl font-semibold text-lg flex items-center justify-center gap-3 transition-all shadow-md active:scale-95 border-2
+                                ${isSleeping 
+                                ? 'bg-amber-100 text-amber-800 border-amber-300' 
+                                : 'bg-indigo-50 text-indigo-700 border-indigo-200'}`}
+                        >
+                            <Icon name={isSleeping ? 'pause' : 'play_arrow'} className="text-2xl" />
+                            {isSleeping ? 'Aufwachen' : 'Einschlafen'}
+                        </button>
+
+                        <hr className="border-slate-100" />
+
+                        <div className="relative">
+                            <Icon name="receipt_long" className="absolute left-3 top-3 text-xl text-slate-400" />
+                            <textarea
+                                placeholder="Besonderheiten (z.B. unruhig)..."
+                                value={sleepNote}
+                                onChange={(e) => setSleepNote(e.target.value)}
+                                className="w-full pl-10 pr-4 py-3 bg-slate-50 border-none rounded-xl focus:ring-2 focus:ring-indigo-200 resize-none h-24 outline-none"
+                            />
+                        </div>
+                        
+                        <button 
+                            onClick={saveSleep}
+                            disabled={sleepTimer === 0 && !isSleeping}
+                            className={`w-full py-4 rounded-xl font-semibold flex items-center justify-center gap-2 transition-all active:scale-95
+                                ${(sleepTimer > 0) 
+                                ? 'bg-slate-800 text-white shadow-lg' 
+                                : 'bg-slate-100 text-slate-400 opacity-50'}`}
+                        >
+                            <Icon name="check_circle" className="text-2xl" />
+                            Schlaf Speichern
+                        </button>
+                    </div>
+                </div>
+            );
+
+            const renderHistory = () => {
+                const todayLogs = logs.filter(l => isToday(l.timestamp));
+                const last7DaysLogs = logs.filter(l => {
+                    const d = new Date(l.timestamp);
+                    const now = new Date();
+                    const diffTime = Math.abs(now - d);
+                    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)); 
+                    return diffDays <= 7;
+                });
+
+                const getStats = (logArray) => {
+                    const totalFeed = logArray.filter(l => l.type === 'feed').reduce((acc, curr) => acc + curr.totalDuration, 0);
+                    const totalSleep = logArray.filter(l => l.type === 'sleep').reduce((acc, curr) => acc + curr.duration, 0);
+                    return { totalFeed, totalSleep, countFeed: logArray.filter(l => l.type === 'feed').length };
+                };
+
+                return (
+                    <div className="space-y-6 animate-fade-in">
+                        <div className="flex bg-slate-100 p-1 rounded-xl">
+                            {['daily', 'weekly', 'monthly'].map(view => (
+                                <button key={view} onClick={() => setHistoryView(view)}
+                                    className={`flex-1 py-2 text-sm font-medium rounded-lg transition-colors ${historyView === view ? 'bg-white shadow text-slate-800' : 'text-slate-500'}`}>
+                                    {view === 'daily' ? 'Heute' : view === 'weekly' ? 'Woche' : 'Monat'}
+                                </button>
+                            ))}
+                        </div>
+
+                        {historyView === 'daily' && (
+                            <div className="space-y-4">
+                                {todayLogs.length === 0 ? (
+                                    <div className="text-center py-12 text-slate-400">
+                                        <Icon name="calendar_today" className="text-5xl opacity-20 mb-3 block" />
+                                        <p>Noch keine Einträge für heute.</p>
+                                    </div>
+                                ) : (
+                                    todayLogs.map(log => (
+                                        <div key={log.id} className="bg-white p-4 rounded-2xl shadow-sm border border-slate-50 flex items-start gap-4">
+                                            <div className={`p-3 flex items-center justify-center rounded-full shrink-0 ${log.type === 'feed' ? 'bg-pink-100 text-pink-500' : 'bg-indigo-100 text-indigo-500'}`}>
+                                                <Icon name={log.type === 'feed' ? 'child_care' : 'bedtime'} className="text-2xl" />
+                                            </div>
+                                            <div className="flex-1 pt-1">
+                                                <div className="flex justify-between items-start">
+                                                    <h4 className="font-semibold text-slate-800">
+                                                        {log.type === 'feed' ? 'Stillen' : 'Schlafen'}
+                                                    </h4>
+                                                    <span className="text-xs font-medium text-slate-400">{getRelativeTime(log.timestamp)}</span>
+                                                </div>
+                                                {log.type === 'feed' ? (
+                                                    <p className="text-sm text-slate-600 mt-1">
+                                                        Gesamt: {formatDuration(log.totalDuration)} 
+                                                        <span className="text-slate-400 text-[11px] ml-2 block sm:inline mt-1 sm:mt-0">
+                                                            (L: {formatDuration(log.leftDuration)} | R: {formatDuration(log.rightDuration)})
+                                                        </span>
+                                                    </p>
+                                                ) : (
+                                                    <p className="text-sm text-slate-600 mt-1">Dauer: {formatDuration(log.duration)}</p>
+                                                )}
+                                                {log.note && (
+                                                    <div className="mt-3 bg-slate-50 p-3 rounded-xl text-sm text-slate-600 italic border border-slate-100">
+                                                        "{log.note}"
+                                                    </div>
+                                                )}
+                                            </div>
+                                            <button onClick={() => deleteLog(log.id)} className="text-slate-300 hover:text-red-500 active:text-red-500 transition-colors p-2">
+                                                <Icon name="close" className="text-xl" />
+                                            </button>
+                                        </div>
+                                    ))
+                                )}
+                            </div>
+                        )}
+
+                        {(historyView === 'weekly' || historyView === 'monthly') && (() => {
+                            const statsLogs = historyView === 'weekly' ? last7DaysLogs : logs;
+                            const stats = getStats(statsLogs);
+                            return (
+                                <div className="space-y-4">
+                                    <div className="bg-pink-50 p-6 rounded-3xl border border-pink-100 flex items-center justify-between">
+                                        <div>
+                                            <h3 className="text-pink-800 font-semibold mb-1">Stillzeit Gesamt</h3>
+                                            <p className="text-sm text-pink-600">{historyView === 'weekly' ? 'Letzte 7 Tage' : 'Gesamte Zeit'}</p>
+                                        </div>
+                                        <div className="text-3xl font-bold text-pink-700">{formatDuration(stats.totalFeed)}</div>
+                                    </div>
+                                    <div className="bg-indigo-50 p-6 rounded-3xl border border-indigo-100 flex items-center justify-between">
+                                        <div>
+                                            <h3 className="text-indigo-800 font-semibold mb-1">Schlaf Gesamt</h3>
+                                            <p className="text-sm text-indigo-600">{historyView === 'weekly' ? 'Letzte 7 Tage' : 'Gesamte Zeit'}</p>
+                                        </div>
+                                        <div className="text-3xl font-bold text-indigo-700">{formatDuration(stats.totalSleep)}</div>
+                                    </div>
+                                    <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-50 flex items-center justify-between">
+                                        <div>
+                                            <h3 className="text-slate-800 font-semibold mb-1">Anzahl Mahlzeiten</h3>
+                                            <p className="text-sm text-slate-500">Im ausgewählten Zeitraum</p>
+                                        </div>
+                                        <div className="text-3xl font-bold text-slate-700">{stats.countFeed}x</div>
+                                    </div>
+                                </div>
+                            );
+                        })()}
+                    </div>
+                );
+            };
+
+            return (
+                <div className="min-h-screen flex flex-col font-sans">
+                    
+                    {/* Header */}
+                    <header className="bg-white px-6 py-4 sticky top-0 z-20 shadow-sm flex items-center justify-between" style={{ paddingTop: 'max(1rem, env(safe-area-inset-top))' }}>
+                        <div className="flex items-center gap-3">
+                            <div className="bg-gradient-to-br from-pink-400 to-pink-500 p-2.5 rounded-xl shadow-sm text-white flex items-center justify-center">
+                                <Icon name="child_care" className="text-2xl" />
+                            </div>
+                            <div>
+                                <h1 className="text-xl font-bold tracking-tight text-slate-800 leading-tight">
+                                    {settings.childName ? `${settings.childName}s Tracker` : 'TillyTracker'}
+                                </h1>
+                                {settings.motherName && (
+                                    <p className="text-xs font-medium text-slate-500 mt-0.5">Hallo, {settings.motherName}!</p>
+                                )}
+                            </div>
+                        </div>
+                        <button onClick={() => setShowSettings(true)} className="text-slate-400 active:bg-slate-100 p-2 rounded-full transition-colors">
+                            <Icon name="settings" className="text-2xl" />
+                        </button>
+                    </header>
+
+                    {/* Main Content */}
+                    <main className="flex-1 max-w-md w-full mx-auto p-4 sm:p-6 pb-28">
+                        {activeTab === 'tracker' && renderTracker()}
+                        {activeTab === 'sleep' && renderSleep()}
+                        {activeTab === 'history' && renderHistory()}
+                    </main>
+
+                    {/* Settings Modal */}
+                    {showSettings && (
+                        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4 sm:p-0 animate-fade-in">
+                            <div className="bg-white w-full max-w-sm rounded-3xl shadow-xl overflow-hidden animate-zoom-in">
+                                <div className="px-6 py-4 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
+                                    <h3 className="font-semibold text-lg text-slate-800">Einstellungen</h3>
+                                    <button onClick={() => setShowSettings(false)} className="p-2 text-slate-400 bg-white shadow-sm rounded-full active:scale-95">
+                                        <Icon name="close" className="text-xl" />
+                                    </button>
+                                </div>
+                                <div className="p-6 space-y-5">
+                                    <div className="space-y-2">
+                                        <label className="text-sm font-medium text-slate-600 flex items-center gap-2">
+                                            <Icon name="person" className="text-base" /> Name der Mutter
+                                        </label>
+                                        <input type="text" placeholder="z.B. Sarah" value={settings.motherName || ''}
+                                            onChange={(e) => setSettings({...settings, motherName: e.target.value})}
+                                            className="w-full px-4 py-3 bg-slate-50 outline-none rounded-xl focus:ring-2 focus:ring-pink-200" />
+                                    </div>
+                                    <div className="space-y-2">
+                                        <label className="text-sm font-medium text-slate-600 flex items-center gap-2">
+                                            <Icon name="child_care" className="text-base" /> Name des Kindes
+                                        </label>
+                                        <input type="text" placeholder="z.B. Leo" value={settings.childName || ''}
+                                            onChange={(e) => setSettings({...settings, childName: e.target.value})}
+                                            className="w-full px-4 py-3 bg-slate-50 outline-none rounded-xl focus:ring-2 focus:ring-pink-200" />
+                                    </div>
+                                    <div className="space-y-2">
+                                        <label className="text-sm font-medium text-slate-600 flex items-center gap-2">
+                                            <Icon name="schedule" className="text-base" /> Erinnerung nach (Stunden)
+                                        </label>
+                                        <div className="flex items-center gap-4 bg-slate-50 p-2 rounded-xl">
+                                            <input type="range" min="1" max="6" step="0.5" value={settings.reminderIntervalHours}
+                                                onChange={(e) => setSettings({...settings, reminderIntervalHours: parseFloat(e.target.value)})}
+                                                className="flex-1 accent-pink-500" />
+                                            <span className="font-semibold text-slate-700 min-w-[3rem] text-center">{settings.reminderIntervalHours}h</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="p-4 bg-slate-50 border-t border-slate-100">
+                                    <button onClick={() => setShowSettings(false)} className="w-full py-3 bg-slate-800 text-white font-medium rounded-xl active:bg-slate-700 transition-colors">
+                                        Speichern & Schließen
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Bottom Navigation */}
+                    <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-slate-100 pb-safe z-30">
+                        <div className="max-w-md mx-auto flex justify-around p-2">
+                            <button onClick={() => setActiveTab('tracker')}
+                                className={`flex flex-col items-center p-3 rounded-2xl min-w-[70px] transition-all duration-200
+                                ${activeTab === 'tracker' ? 'bg-pink-50 text-pink-600 scale-105' : 'text-slate-400 active:bg-slate-50'}`}>
+                                <Icon name="child_care" className="text-2xl mb-1" />
+                                <span className="text-[10px] font-bold uppercase tracking-wider">Stillen</span>
+                            </button>
+                            
+                            <button onClick={() => setActiveTab('sleep')}
+                                className={`flex flex-col items-center p-3 rounded-2xl min-w-[70px] transition-all duration-200
+                                ${activeTab === 'sleep' ? 'bg-indigo-50 text-indigo-600 scale-105' : 'text-slate-400 active:bg-slate-50'}`}>
+                                <Icon name="bedtime" className="text-2xl mb-1" />
+                                <span className="text-[10px] font-bold uppercase tracking-wider">Schlaf</span>
+                            </button>
+
+                            <button onClick={() => setActiveTab('history')}
+                                className={`flex flex-col items-center p-3 rounded-2xl min-w-[70px] transition-all duration-200
+                                ${activeTab === 'history' ? 'bg-slate-100 text-slate-800 scale-105' : 'text-slate-400 active:bg-slate-50'}`}>
+                                <Icon name="receipt_long" className="text-2xl mb-1" />
+                                <span className="text-[10px] font-bold uppercase tracking-wider">Verlauf</span>
+                            </button>
+                        </div>
+                    </nav>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<TillyTrackerApp />);
+    </script>
+</body>
+</html>
